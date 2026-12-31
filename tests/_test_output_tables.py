@@ -520,6 +520,35 @@ class CreateSummaryTableTests(unittest.TestCase):
         self.assertEqual(get_output_fields(args), ["Count", "License"])
         self.assertEqual(piplicenses.output.create_warn_string(args), "")
 
+    def test_without_names_file_flags_in_any_order(self) -> None:
+        parser = create_parser()
+        for flag in ("--with-authors-files", "--with-authors-paths"):
+            for mode in (
+                ("--summary",),
+                ("--without-names", "--without-versions"),
+            ):
+                for argv in permutations((*mode, flag)):
+                    with self.subTest(argv=argv):
+                        args = parser.parse_args(argv)
+                        self.assertEqual(
+                            get_output_fields(args), ["Count", "License"]
+                        )
+
+    def test_without_names_opt_out_restores_file_validation(self) -> None:
+        with patch(
+            "piplicenses.cli.load_config_from_file",
+            return_value={"without-names": True, "without-versions": True},
+        ):
+            parser = create_parser()
+        self.assertEqual(
+            get_output_fields(parser.parse_args(["--with-authors-files"])),
+            ["Count", "License"],
+        )
+        for flag in ("--with-names", "--with-versions"):
+            with self.subTest(flag=flag), self.assertRaises(SystemExit) as err:
+                parser.parse_args(["--with-authors-files", flag])
+            self.assertEqual(err.exception.code, 2)
+
     def test_summary_values_stay_under_their_field_name(self) -> None:
         for field_names in permutations(("Count", "License")):
             with self.subTest(field_names=field_names):

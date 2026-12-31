@@ -124,7 +124,9 @@ class StoreMutuallyExclusiveToggleAction(argparse.Action):
     ) -> None:
         # self.const is already the intended value (True or False)
         setattr(namespace, self.dest, self.const)
-        validate_file_format_namespace(parser, namespace)
+        # Standalone argparse parsers have no final validation step.
+        if not getattr(parser, "_defer_file_format_validation", False):
+            validate_file_format_namespace(parser, namespace)
 
 
 def add_mutually_exclusive_flag_pair(

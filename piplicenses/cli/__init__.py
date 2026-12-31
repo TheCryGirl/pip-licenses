@@ -58,6 +58,8 @@ from .. import (
 from ._argparse_bridge import (
     argparse,
 )
+from ._format_config import _summary_active as _use_summary
+from ._format_config import validate_file_format_namespace
 from ._mutually_exclusive_toggle import (
     add_all_toggle_argument_groups,
 )
@@ -74,13 +76,6 @@ from .config import (
 #        Union,
 #    )
 #    NullableInt = Union[int, None]
-
-
-def _use_summary(args: Configuration) -> bool:
-    """Resolve the report mode after configuration overrides."""
-    return args.summary or (
-        getattr(args, "without_names", False) and args.without_versions
-    )
 
 
 # TODO: this is used elsewhere
@@ -164,6 +159,18 @@ class CustomHelpFormatter(
 
 
 class CompatibleArgumentParser(argparse.ArgumentParser):
+    # A later flag can enable summary mode or undo a configured default.
+    _defer_file_format_validation = True
+
+    def parse_known_args(  # type: ignore[override]
+        self,
+        args: Union[Sequence[str], None] = None,
+        namespace: Union[argparse.Namespace, None] = None,
+    ) -> tuple[argparse.Namespace, list[str]]:
+        ns, rest = super().parse_known_args(args, namespace)
+        validate_file_format_namespace(self, ns)
+        return ns, rest
+
     def parse_args(  # type: ignore[override]
         self,
         args: Union[Sequence[str], None] = None,
