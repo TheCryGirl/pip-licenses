@@ -76,12 +76,20 @@ from .config import (
 #    NullableInt = Union[int, None]
 
 
+def _use_summary(args: Configuration) -> bool:
+    """Resolve the report mode after configuration overrides."""
+    return args.summary or (
+        getattr(args, "without_names", False) and args.without_versions
+    )
+
+
 # TODO: this is used elsewhere
 # perhaps, this should go in sorting?
 def get_sortby(args: Configuration) -> str:
-    if args.summary and args.order == OrderArg.COUNT:
+    summary = _use_summary(args)
+    if summary and args.order == OrderArg.COUNT:
         return "Count"
-    elif args.summary or args.order == OrderArg.LICENSE:
+    elif summary or args.order == OrderArg.LICENSE:
         return "License"
     elif args.order == OrderArg.NAME:
         return "Name"
@@ -764,8 +772,10 @@ def create_parser(
             ),  # kept for backwards compatibility
         ),
         hide_version_default=config_from_file.get(
-            "without-version",
-            _migrate_no_version_helper(config_from_file),
+            "without-versions",
+            config_from_file.get(
+                "without-version", _migrate_no_version_helper(config_from_file)
+            ),
         ),
         filter_string_default=config_from_file.get("filter-strings", False),
         filter_code_default=config_from_file.get("filter-code-page", "latin1"),
@@ -781,7 +791,8 @@ def create_parser(
         "--summary",
         action="store_true",
         default=config_from_file.get("summary", False),
-        help="dump summary of each license",
+        help="dump a summary of each license. Equivalent to combining "
+        "--without-names and --without-versions.",
     )
     mode_options.add_argument(
         "--output-file",
@@ -819,6 +830,9 @@ def create_parser(
 
     license_file_options = add_all_toggle_argument_groups(  # type: ignore[assignment]
         some_parser=license_file_options,
+    )
+    parser.set_defaults(
+        without_names=config_from_file.get("without-names", False)
     )
     if "6.0." in __version__:
         license_file_options.add_argument(

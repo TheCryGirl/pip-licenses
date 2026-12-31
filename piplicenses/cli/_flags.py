@@ -116,10 +116,7 @@ def _is_scope(value: object) -> bool:
     return False
 
 
-_FORMAT_FLAG_BASE_GROUP_S: set[str] = {
-    "names",  # no flag; see --summary
-    "versions",  # no flag; see --summary
-}
+_FORMAT_FLAG_BASE_GROUP_S: set[str] = {"names", "versions"}
 
 
 _FORMAT_FLAG_BASE_GROUP_D: set[str] = {
@@ -157,7 +154,7 @@ FORMAT_DATA_FLAGS_MAP: dict[str, ToggleFlagMap] = {
                 )
             ),
         }
-        for _s_base in ["versions"]
+        for _s_base in sorted(_FORMAT_FLAG_BASE_GROUP_S)
     },
     **{
         f"{_d_base}": {

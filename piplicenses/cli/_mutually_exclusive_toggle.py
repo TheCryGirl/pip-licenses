@@ -185,7 +185,11 @@ def _add_toggle_argument_group(
             enable_flag=toggle_map["enable"],
             disable_flag=toggle_map["disable"],
             dest=toggle_map["config_dest"],
-            help_text=f"Toggles output of package {arg_key}.",
+            help_text=(
+                "Omit package names together with --without-versions."
+                if arg_key == "names"
+                else f"Toggles output of package {arg_key}."
+            ),
             default=toggle_map["initial"],
         )
     except TypeError as _type_err:
