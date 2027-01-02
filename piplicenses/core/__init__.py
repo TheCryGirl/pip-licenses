@@ -2312,8 +2312,9 @@ def _extract_ignored_set(
 ) -> list[str]:  # See GHI-409 -- should this be SetLike?
     """Get the normalized `--ignore-packages` values (name or name:version).
 
-    The values come from `ignore_packages` when given; otherwise from
-    `conf.ignore_packages`; otherwise there is nothing to ignore.
+    Use `ignore_packages` when supplied, falling back to
+    `conf.ignore_packages` if available. A bare name matches all versions.
+    The `name:version` form restricts the match to one version.
 
     Args:
         conf: The configuration to read `ignore_packages` from (optional).
@@ -2322,6 +2323,13 @@ def _extract_ignored_set(
 
     Returns:
         The normalized values, in the iteration order of the source.
+
+    Doctests:
+        >>> conf = Configuration(ignore_packages={"Demo_Lib:1.0"})
+        >>> _extract_ignored_set(conf)
+        ['demo-lib:1.0']
+        >>> _extract_ignored_set(conf, ignore_packages=[])
+        []
     """
     _ignore_packages: Iterable[str] = (
         ignore_packages
@@ -2342,8 +2350,8 @@ def _extract_selected_set(
 ) -> list[str]:  # See GHI-409 -- should this be SetLike?
     """Get the normalized and deduplicated `--packages` values.
 
-    The values come from `packages` when given; otherwise from
-    `conf.packages`; otherwise nothing is selected (which means no filter).
+    Use `packages` when supplied, falling back to `conf.packages` if
+    available. An empty result disables this filter.
 
     Args:
         conf: The configuration to read `packages` from (optional).
@@ -2352,6 +2360,11 @@ def _extract_selected_set(
 
     Returns:
         The normalized and deduplicated values, in order of first occurrence.
+
+    Doctests:
+        >>> names = ["Demo.Lib", "demo_lib", "Other", "DEMO--LIB"]
+        >>> _extract_selected_set(packages=names)
+        ['demo-lib', 'other']
     """
     _packages: Iterable[str] = (
         packages
@@ -2463,9 +2476,9 @@ def _should_skip_package(
     one of the selected ones (`--packages`), or if it is a system package
     and `--include-system` was not given.
 
-    Every filter value can be given directly, or taken from `conf`. Without
-    either, nothing is ignored, nothing is selected and system packages are
-    excluded (the same defaults as a bare `Configuration()`).
+    Each keyword overrides its own filter. Only `None` falls back to
+    `conf`, then to the defaults of `Configuration()`. Passing `[]` clears
+    a list filter. Passing `False` excludes system packages.
 
     Args:
         pkg_name: The normalized package name.
@@ -2483,6 +2496,21 @@ def _should_skip_package(
 
     Returns:
         True if the package should be skipped. False if it is kept.
+
+    Doctests:
+        An ignore rule still applies to an explicitly selected package.
+
+        >>> conf = Configuration(
+        ...     packages={"demo"}, ignore_packages={"demo:1.0"}
+        ... )
+        >>> _should_skip_package("demo", "demo:1.0", conf)
+        True
+        >>> _should_skip_package("demo", "demo:2.0", conf)
+        False
+        >>> _should_skip_package(
+        ...     "demo", "demo:1.0", conf, ignore_pkgs_as_normalize=[]
+        ... )
+        False
     """
     # Not decorated with `validate_cwe_1287_args`: `get_packages` passes
     # the normalized lists explicitly, and they are empty by default, which
@@ -2510,7 +2538,11 @@ def _should_skip_package(
 
 @validate_cwe_1287_args
 def _identify_package(pkg: Distribution) -> tuple[str, str]:
-    """Get the normalized identity of an installed package.
+    """Read `Name` and `Version` from the distribution's core metadata.
+
+    The `name:version` pair is a pip-licenses filter key. For valid
+    distribution names, `normalize_pkg_name` follows the packaging
+    [name normalization rules](https://packaging.python.org/en/latest/specifications/name-normalization/).
 
     Args:
         pkg: The installed package.
@@ -2535,15 +2567,20 @@ def _collect_package_licenses(
 ) -> tuple[_PackageInfo, set[str]]:
     """Collect the information and the licenses of one package.
 
-    The licenses are selected by source (`--from`) and cached sorted in
-    `pkg_info["license"]` for the API.
+    `select_license_by_source` applies the `--from` policy to the
+    classifier, legacy `License` and `License-Expression` values. See
+    [Core Metadata](https://packaging.python.org/en/latest/specifications/core-metadata/)
+    and [PEP 639](https://peps.python.org/pep-0639/).
 
     Args:
         pkg: The installed package.
         conf: The configuration.
 
     Returns:
-        A tuple of the package information and the set of its license names.
+        The package information and a set of license names for policy
+        checks. `pkg_info["license"]` contains the same names in a sorted
+        list. The fallback is `{LICENSE_UNKNOWN}` if no source yields a
+        license.
 
     Raises:
         ValueError: if `pkg` or `conf` is falsey.
@@ -2579,6 +2616,16 @@ def _should_warn_on(
     Returns:
         The licenses of the package that should trigger a warning
         (empty if none).
+
+    Doctests:
+        A partial match returns the package's full license label with its
+        original spelling. Matching alone does not emit the warning.
+
+        >>> licenses = {"MIT License", "ISC"}
+        >>> _should_warn_on(licenses, {"mit"}, partial_match=False)
+        set()
+        >>> _should_warn_on(licenses, {"mit"}, partial_match=True)
+        {'MIT License'}
     """
     warned_licenses: set[str]
     if not warn_on_licenses:
@@ -2601,13 +2648,16 @@ def _trigger_warn_on(
 ) -> None:
     """Issue the `--warn-on` warning for the package to stderr.
 
-    This is the output action only (see `_should_warn_on` for the check).
-    It may be relocated to the output modules later.
+    Call this only with the nonempty result of `_should_warn_on`.
+    All matches for the package appear in one line, sorted by label.
 
     Args:
         warned_licenses: The licenses that triggered the warning.
         pkg_info: The information of the package (`name` and `version` are
             used in the message).
+
+    Raises:
+        ValueError: If `warned_licenses` or `pkg_info` is empty.
     """
     _warn_str_token: str = f"{LEGACY_TOKEN} "  # token followed by space
     _warn_str_warned_stub = _warn_str_token.join(
@@ -2627,7 +2677,7 @@ def _check_warn_on(
     partial_match: bool,
     pkg_info: _PackageInfo,
 ) -> None:
-    """Evaluate if the package has a `--warn-on` license and conditionally issue a warning to stderr as needed.
+    """Write one warning to stderr for a `--warn-on` match.
 
     The evaluation is done by `_should_warn_on` and the warning by
     `_trigger_warn_on`. Does nothing if `warn_on_licenses` is empty.
@@ -2651,11 +2701,10 @@ def _check_fail_on(
     partial_match: bool,
     pkg_info: _PackageInfo,
 ) -> None:
-    """Evaluate if the package has a `--fail-on` license and conditionally raise to exit with an error.
+    """Fail if any package license matches a `--fail-on` entry.
 
-    Does nothing if `fail_on_licenses` is empty. Otherwise, if a license of
-    the package is a `--fail-on` license, the message is written to stderr
-    and the program exits with exit code 1.
+    An empty `fail_on_licenses` disables this check. On failure the
+    diagnostic goes to stderr before the exception is raised.
     See [GHI-397](https://github.com/poetry-in-the-code/pip-licenses/issues/397)
 
     Args:
@@ -2665,7 +2714,7 @@ def _check_fail_on(
         pkg_info: The information of the package.
 
     Raises:
-        SystemExit: with exit code 1, when a `--fail-on` license is found.
+        SystemExit: If a license matches a `--fail-on` entry.
     """
     if fail_on_licenses:
         failed_licenses: set[str]
@@ -2698,11 +2747,11 @@ def _check_allow_only(
     partial_match: bool,
     pkg_info: _PackageInfo,
 ) -> None:
-    """Evaluate if the package has an `--allow-only` license and conditionally raise to exit with an error.
+    """Require at least one match when `--allow-only` is active.
 
-    Does nothing if `allow_only_licenses` is empty. Otherwise, if none of
-    the licenses of the package is an `--allow-only` license, the message
-    is written to stderr and the program exits with exit code 1.
+    An empty `allow_only_licenses` disables this check. A single allowed
+    license suffices even if the package lists other licenses. On failure
+    the diagnostic goes to stderr before the exception is raised.
     See [GHI-397](https://github.com/poetry-in-the-code/pip-licenses/issues/397)
 
     Args:
@@ -2712,8 +2761,7 @@ def _check_allow_only(
         pkg_info: The information of the package.
 
     Raises:
-        SystemExit: with exit code 1, when no license of the package is
-            allowed.
+        SystemExit: If the policy is enabled and no license matches.
     """
     if allow_only_licenses:
         uncommon_licenses: set[str]
@@ -2759,9 +2807,9 @@ def _apply_license_policies(
 ) -> None:
     """Apply the license audit policies to one package.
 
-    The policies run in this order: `--warn-on` (warns to stderr), then
-    `--fail-on` and `--allow-only` (exit with exit code 1). Each one does
-    nothing when its licenses are empty.
+    `--warn-on` writes to stderr and lets evaluation continue. A matching
+    `--fail-on` rule stops evaluation before `--allow-only`. Each empty
+    policy set disables only its own check.
 
     Args:
         license_names: The licenses of the package.
@@ -2772,7 +2820,7 @@ def _apply_license_policies(
         partial_match: True to use partial matching (`--partial-match`).
 
     Raises:
-        SystemExit: with exit code 1, from the fail-on and allow-only checks.
+        SystemExit: If the fail-on or allow-only check rejects the package.
     """
     _check_warn_on(license_names, warn_on_licenses, partial_match, pkg_info)
     _check_fail_on(license_names, fail_on_licenses, partial_match, pkg_info)
@@ -2792,8 +2840,10 @@ def get_packages(
 ]:
     """Yield the information of each installed package that is kept.
 
-    Orchestrates the helpers: identify and filter the package, collect its
-    licenses, apply the license policies, and yield the result.
+    Filtering happens before license collection. Policies run before
+    each yield, so a warning can precede a result and a failing policy
+    stops iteration. If iteration finishes without yielding a package,
+    a diagnostic is written to stderr.
 
     Args:
         args: The configuration. (Experimental name, see GHI-81.)
@@ -2802,8 +2852,8 @@ def get_packages(
         The information of each package (see `_PackageInfo`).
 
     Raises:
-        SystemExit: with exit code 1, from the fail-on and allow-only
-            policies.
+        SystemExit: If a package fails a license policy during iteration.
+            The CLI reports this as exit status 1.
     """
     # for now, let's over-simplify the search-path to a string list
     search_paths: list[str] = list(
